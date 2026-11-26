@@ -6,6 +6,12 @@
 
 ![AI 小助手 V1.0 原版主页封面](docs/cover.png)
 
+项目图标使用原网页元数据里的 smallFaceUrl，封面使用 imgUrl。
+
+## 下载
+
+[Windows x64 发布包](https://github.com/UknownPerson/AI-XiaoZhuShou/releases/latest)
+
 ## 界面
 
 ![AI 小助手 V2.1 主页](docs/home.png)
