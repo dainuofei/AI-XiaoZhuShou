@@ -57,6 +57,7 @@ class Scenes(Runtime):
         self.memos = []
         self.memo_selected = None
         self.memo_form = None
+        self.memo_editor = None
         self.confirm_delete = None
         self.memo_check = float("-inf")
         self.notice = None
@@ -66,6 +67,10 @@ class Scenes(Runtime):
         self.story_paragraphs = ()
         self.story_place = None
         self.story_challenge = None
+        self.story_status = ""
+        self.story_manager = None
+        self.story_manager_index = 0
+        self.story_delete = None
         self.list_monitors["单词库"]["visible"] = False
         self.to_front(self.actors["Seconds"])
 
@@ -100,7 +105,8 @@ class Scenes(Runtime):
         self.entry = None
         self.message = ""
         self.pending_word = None
-        self.confirm_delete = self.memo_form = self.memo_selected = None
+        self.confirm_delete = self.memo_form = self.memo_selected = self.memo_editor = None
+        self.story_manager = self.story_delete = None
         self.scene = scene
         self.backdrop("背景-ai")
         for actor in self.sprites:
@@ -122,9 +128,19 @@ class Scenes(Runtime):
         elif scene == "story":
             self.start_story()
 
-    def back(self):
+    def back(self, draft=None):
         if self.scene == "intro":
             self.finish_intro()
+        elif self.scene == "memo" and self.confirm_delete:
+            self.finish_delete(False)
+        elif self.scene == "memo" and self.memo_editor:
+            self.back_memo(draft)
+        elif self.scene == "story" and self.entry:
+            self.entry = None
+        elif self.scene == "story" and self.story_delete:
+            self.story_delete = None
+        elif self.scene == "story" and self.story_manager:
+            self.manage_story(None)
         elif self.scene != "home":
             self.open("home")
         elif self.entry:
@@ -148,7 +164,8 @@ class Scenes(Runtime):
                 if self.scene == "memo":
                     self.refresh_memos()
         if self.job and self.job.done.is_set():
-            self.complete_story(self.job.result)
+            self.complete_story(self.job.result, "本地模型生成" if self.job.result else
+                                "本地模型未生成可用内容，已使用模板")
             self.job = None
         self.retired_jobs[:] = [job for job in self.retired_jobs if not job.done.is_set()]
 
@@ -160,6 +177,8 @@ class Scenes(Runtime):
             elif actor is self.panda:
                 self.profile()
         elif self.scene != "intro":
+            if self.scene == "story" and (self.story_manager or self.entry) and actor is not self.panda:
+                return
             if actor is self.panda:
                 self.back()
             elif name == "按钮-添加备忘":
@@ -274,34 +293,56 @@ class Scenes(Runtime):
         return next((memo for memo in self.memos if memo.id == self.memo_selected), None)
 
     def edit_memo(self, memo=None):
-        def submit_date(code):
-            try:
-                next_occurrence(code, self.clock())
-            except ValueError as exc:
-                self.ask_now(self.panda, str(exc), submit_date, code, limit=8)
-                return
-            self.memo_form = (name, code, memo)
-            self.message = "这条备忘要提醒几次？"
-
-        def submit_name(value):
-            nonlocal name
-            if not value:
-                self.ask_now(self.panda, "请给这条备忘起个名字。", submit_name)
-                return
-            name = value
-            self.ask_now(self.panda, "输入月日时分（如 12051730）", submit_date,
-                         memo.code if memo else "", limit=8)
-
-        name = ""
         self.memo_form = self.confirm_delete = None
         self.message = ""
-        self.ask_now(self.panda, "输入备忘名称", submit_name, memo.name if memo else "")
+        self.memo_editor = {"memo": memo, "name": memo.name if memo else "",
+                            "code": memo.code if memo else "", "step": "name"}
+        self.ask_memo_name()
+
+    def ask_memo_name(self):
+        self.memo_editor["step"] = "name"
+        self.ask_now(self.panda, "输入备忘名称", self.submit_memo_name, self.memo_editor["name"])
+
+    def submit_memo_name(self, value):
+        if not value:
+            self.ask_now(self.panda, "请给这条备忘起个名字。", self.submit_memo_name)
+            return
+        self.memo_editor["name"] = value
+        self.ask_memo_date()
+
+    def ask_memo_date(self, prompt="输入月日时分（如 12051730）"):
+        self.memo_editor["step"] = "date"
+        self.ask_now(self.panda, prompt, self.submit_memo_date, self.memo_editor["code"], limit=8)
+
+    def submit_memo_date(self, code):
+        self.memo_editor["code"] = code
+        try:
+            next_occurrence(code, self.clock())
+        except ValueError as exc:
+            self.ask_memo_date(str(exc))
+            return
+        self.memo_editor["step"] = "frequency"
+        self.memo_form = (self.memo_editor["name"], code, self.memo_editor["memo"])
+        self.message = "这条备忘要提醒几次？"
+
+    def back_memo(self, draft=None):
+        step = self.memo_editor["step"]
+        self.message = ""
+        if step == "frequency":
+            self.memo_form = None
+            self.ask_memo_date()
+        elif step == "date":
+            if draft is not None:
+                self.memo_editor["code"] = draft
+            self.ask_memo_name()
+        else:
+            self.entry = self.memo_editor = None
 
     def save_memo(self, yearly):
         if self.memo_form:
             name, code, memo = self.memo_form
             due = self.store.save_memo(name, code, yearly, self.clock(), memo)
-            self.memo_form = None
+            self.memo_form = self.memo_editor = None
             self.refresh_memos()
             self.message = f"已保存，下次提醒 {due:%Y-%m-%d %H:%M}。"
 
@@ -354,7 +395,7 @@ class Scenes(Runtime):
         self.ask_now(self.panda, "问题内容是什么？", ask_solution)
 
     def start_story(self):
-        self.cancel_story()
+        self.clear_story()
         self.entry = None
         self.message = ""
         original = self.stage.lists
@@ -371,7 +412,50 @@ class Scenes(Runtime):
         self.job = self.story_job(self.story)
         self.play(self.actors["炼丹炉"], "伊藤真澄 - メイドラゴンのテーマ.mp3")
 
-    def complete_story(self, detail):
+    def clear_story(self):
+        self.stop_story()
+        self.entry = None
+        self.message = self.story_status = ""
+        self.story = None
+        self.story_page = 0
+        self.story_paragraphs = ()
+
+    def manage_story(self, kind):
+        self.story_manager = kind
+        self.story_manager_index = 0
+        self.story_delete = None
+
+    def story_materials(self):
+        if self.story_manager == "place":
+            return self.store.places()
+        if self.story_manager == "challenge":
+            return self.store.challenges()
+        return []
+
+    def move_story_material(self, offset):
+        self.story_manager_index = max(0, min(len(self.story_materials()) - 1,
+                                              self.story_manager_index + offset))
+
+    def confirm_story_material(self, item):
+        self.story_delete = item
+
+    def remove_story_material(self):
+        item = self.story_delete
+        if item is None:
+            return
+        if self.story_manager == "place":
+            self.store.remove_place(item)
+            if self.story_place == item:
+                self.story_place = None
+        elif self.story_manager == "challenge":
+            self.store.remove_challenge(*item)
+            if self.story_challenge == item:
+                self.story_challenge = None
+        self.story_delete = None
+        self.move_story_material(0)
+
+    def complete_story(self, detail, status):
+        self.story_status = status
         self.story_paragraphs = self.story.paragraphs(detail)
 
     def cancel_story(self):
@@ -386,7 +470,8 @@ class Scenes(Runtime):
 
     def use_template(self):
         self.cancel_story()
-        self.complete_story(None)
+        self.stop_sounds()
+        self.complete_story(None, "已手动使用模板")
 
     def turn_story(self, offset):
         if self.story_paragraphs:
