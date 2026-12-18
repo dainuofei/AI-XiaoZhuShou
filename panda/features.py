@@ -159,6 +159,14 @@ class Store:
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO challenges VALUES (?, ?)", (obstacle, solution))
 
+    def remove_place(self, place):
+        with self.db:
+            self.db.execute("DELETE FROM places WHERE name=?", (place,))
+
+    def remove_challenge(self, obstacle, solution):
+        with self.db:
+            self.db.execute("DELETE FROM challenges WHERE obstacle=? AND solution=?", (obstacle, solution))
+
     def memos(self):
         rows = self.db.execute("SELECT * FROM memos ORDER BY state != 'pending', due, id")
         return [Memo(id_, name, code, bool(yearly), datetime.fromisoformat(due), state)

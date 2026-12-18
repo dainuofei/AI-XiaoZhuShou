@@ -36,10 +36,16 @@ def event_loop(window, scenes, display):
                     toggle_fullscreen = True
                 elif event.key == pg.K_ESCAPE and not display.composition:
                     if scenes.scene != "home" or display.question:
-                        scenes.back()
+                        display.focus_key = None
+                        scenes.back(display.input_text if display.question else None)
                         display.sync_input()
                     else:
                         toggle_fullscreen = fullscreen
+                elif event.key == pg.K_TAB and not display.question:
+                    display.tab(bool(event.mod & pg.KMOD_SHIFT))
+                elif (event.key in (pg.K_RETURN, pg.K_KP_ENTER)
+                      and not display.question and display.activate_focus()):
+                    pass
                 elif display.question:
                     display.edit(event.key, event.mod)
                 elif event.key in (pg.K_RETURN, pg.K_KP_ENTER):

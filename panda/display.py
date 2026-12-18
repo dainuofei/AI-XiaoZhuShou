@@ -79,6 +79,8 @@ class Display:
         self.list_scroll = {}
         self.list_areas = {}
         self.controls = []
+        self.focusables = []
+        self.focus_key = None
         self.memo_scroll = 0
         self.memo_view = pg.Rect(8, 109, 149, 141)
         self.control_scene = None
@@ -238,6 +240,10 @@ class Display:
         self.text(self.stage, label, rect.centerx, y + 4, "#ffffff" if accent else INK,
                   self.bold, center=True)
         self.controls.append((rect, action))
+        key = (label, x, y)
+        self.focusables.append((key, action))
+        if self.focus_key == key and not self.question:
+            pg.draw.rect(self.stage, '#24262d', rect, 2, border_radius=5)
 
     def panel(self, text, x, y, width):
         lines = self.lines(text, width - 20)
@@ -294,6 +300,14 @@ class Display:
 
     def draw_story(self):
         rt = self.runtime
+        if rt.story_manager:
+            self.draw_story_manager()
+            return
+        if not rt.entry:
+            self.button("管理地点", 8, 290, 78, lambda: rt.manage_story("place"))
+            self.button("管理困难", 90, 290, 78, lambda: rt.manage_story("challenge"))
+            if rt.job or rt.story_paragraphs:
+                self.button("清空故事", 174, 290, 78, rt.clear_story)
         if rt.job:
             end = self.panel("咕噜咕噜造故事啦…", 248, 89, 218)
             self.button("用模板", 249, end + 5, 67, rt.use_template)
@@ -308,15 +322,37 @@ class Display:
                       357, end + 10, center=True)
         elif not rt.entry:
             self.panel("点「再讲一个」造新故事。", 248, 89, 218)
-        if rt.message:
-            self.panel(rt.message, 215, 43, 251)
+        status = rt.message or rt.story_status
+        if status:
+            self.panel(status, 215, 43, 251)
+
+    def draw_story_manager(self):
+        rt = self.runtime
+        items = rt.story_materials()
+        if not items:
+            self.panel("还没有自定义素材。", 170, 90, 290)
+            return
+        current = items[rt.story_manager_index]
+        title = current if isinstance(current, str) else "困难：" + current[0] + "　办法：" + current[1]
+        self.panel(f"{rt.story_manager_index + 1}/{len(items)}  {title}", 160, 86, 307)
+        if rt.story_delete is not None:
+            self.panel("删除这条自定义素材？", 160, 212, 300)
+            self.button("确认删除", 173, 265, 94, rt.remove_story_material)
+            self.button("取消", 278, 265, 70, rt.back, True)
+            return
+        if rt.story_manager_index:
+            self.button("上一条", 162, 265, 65, lambda: rt.move_story_material(-1))
+        if rt.story_manager_index + 1 < len(items):
+            self.button("下一条", 232, 265, 65, lambda: rt.move_story_material(1))
+        self.button("删除", 320, 265, 65, lambda: rt.confirm_story_material(current))
 
     def page_controls(self):
         rt = self.runtime
         if rt.scene == "intro":
             self.button("跳过", 420, 8, 52, rt.finish_intro)
         elif rt.scene != "home":
-            self.button("返回", 420, 8, 52, rt.back)
+            self.button("返回", 420, 8, 52,
+                        lambda: rt.back(self.input_text if self.question else None))
         if rt.scene == "spelling" and rt.message:
             end = self.panel(rt.message, 219, 81, 249)
             if rt.pending_word:
@@ -351,6 +387,9 @@ class Display:
         self.composited.clear()
         self.list_areas.clear()
         self.controls.clear()
+        self.focusables.clear()
+        if self.control_scene != rt.scene:
+            self.focus_key = None
         self.control_scene = rt.scene
         self.stage.fill("#ffffff")
         backdrop, rect = self.pose(rt.stage)
@@ -376,6 +415,8 @@ class Display:
         self.page_controls()
         if self.question:
             self.draw_input()
+            if rt.scene == 'story':
+                self.button('清空输入', 8, 290, 75, self.clear_input)
         return self.stage
 
     def draw_input(self):
@@ -389,7 +430,7 @@ class Display:
         pg.draw.rect(self.stage, "#4c97ff", self.send_area, border_radius=7)
         x, y = self.send_area.center
         pg.draw.lines(self.stage, "#ffffff", False, [(x - 6, y), (x - 2, y + 4), (x + 6, y - 5)], 2)
-        view = pg.Rect(area.x + 8, area.y + 3, self.send_area.x - area.x - 13, area.height - 6)
+        view = self.input_view()
         before = self.input_text[:self.cursor]
         remaining = self.input_text[self.cursor:]
         shift = max(0, self.font.size(before + self.composition)[0] - view.width + 2)
@@ -402,6 +443,41 @@ class Display:
         at = x + self.font.size(before + self.composition)[0]
         pg.draw.line(self.stage, INK, (at, area.y + 7), (at, area.bottom - 7))
         self.stage.set_clip(None)
+
+    def input_view(self):
+        area = self.input_area
+        return pg.Rect(area.x + 8, area.y + 3, self.send_area.x - area.x - 13, area.height - 6)
+
+    def clear_input(self):
+        if not self.composition:
+            self.input_text, self.cursor, self.select_all = "", 0, False
+
+    def set_caret(self, x):
+        if self.composition:
+            return
+        view = self.input_view()
+        shift = max(0, self.font.size(self.input_text[:self.cursor])[0] - view.width + 2)
+        target = x - view.x + shift
+        self.cursor = min(range(len(self.input_text) + 1),
+                          key=lambda i: abs(self.font.size(self.input_text[:i])[0] - target))
+        self.select_all = False
+
+    def tab(self, reverse=False):
+        self.compose()
+        keys = [key for key, _ in self.focusables]
+        if keys:
+            start = keys.index(self.focus_key) if self.focus_key in keys else (0 if reverse else -1)
+            self.focus_key = keys[(start + (-1 if reverse else 1)) % len(keys)]
+
+    def activate_focus(self):
+        self.compose()
+        action = dict(self.focusables).get(self.focus_key)
+        self.focus_key = None
+        if action:
+            action()
+            self.sync_input()
+            return True
+        return False
 
     def draw(self, window):
         scale = min(window.get_width() / WIDTH, window.get_height() / HEIGHT)
@@ -432,6 +508,7 @@ class Display:
     def sync_input(self):
         if self.runtime.question is self.question:
             return
+        self.focus_key = None
         self.question = self.runtime.question
         self.input_text = self.question.initial if self.question else ""
         self.composition, self.cursor = "", len(self.input_text)
@@ -456,6 +533,8 @@ class Display:
         self.composition = ""
 
     def edit(self, key, modifiers=0):
+        if self.composition:
+            return
         if modifiers & (pg.KMOD_CTRL | pg.KMOD_META) and key == pg.K_a:
             self.select_all = True
             return
@@ -492,12 +571,15 @@ class Display:
                 break
 
     def click(self, position):
+        self.focus_key = None
         point = self.point(position)
         if not self.target.collidepoint(position):
             return
         if self.question and self.input_area.collidepoint(point):
             if self.send_area.collidepoint(point) and not self.composition:
                 self.submit()
+            elif not self.send_area.collidepoint(point):
+                self.set_caret(point[0])
             return
         if self.runtime.scene != self.control_scene:
             self.compose()
