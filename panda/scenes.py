@@ -182,7 +182,8 @@ class Scenes(Runtime):
             if actor is self.panda:
                 self.back()
             elif name == "按钮-添加备忘":
-                self.edit_memo()
+                if not (self.entry or self.memo_form or self.confirm_delete):
+                    self.edit_memo()
             elif name == "按钮-增加地点":
                 self.add_place()
             elif name == "按钮-增加困难":

@@ -242,7 +242,7 @@ class Display:
         self.controls.append((rect, action))
         key = (label, x, y)
         self.focusables.append((key, action))
-        if self.focus_key == key:
+        if self.focus_key == key and not self.question:
             pg.draw.rect(self.stage, '#24262d', rect, 2, border_radius=5)
 
     def panel(self, text, x, y, width):
@@ -388,6 +388,8 @@ class Display:
         self.list_areas.clear()
         self.controls.clear()
         self.focusables.clear()
+        if self.control_scene != rt.scene:
+            self.focus_key = None
         self.control_scene = rt.scene
         self.stage.fill("#ffffff")
         backdrop, rect = self.pose(rt.stage)

@@ -25,7 +25,7 @@ class StoriesAndReminders(unittest.TestCase):
             "edit_memo", "ask_memo_name", "submit_memo_name", "ask_memo_date",
             "submit_memo_date", "back_memo", "back", "save_memo", "complete_story",
             "manage_story", "story_materials", "move_story_material",
-            "confirm_story_material", "remove_story_material",
+            "confirm_story_material", "remove_story_material", "click_actor",
         }, {"next_occurrence": next_occurrence})
         self.scene = self.cls()
         self.scene.scene = "memo"
@@ -48,6 +48,15 @@ class StoriesAndReminders(unittest.TestCase):
         s.back()
         self.assertEqual(s.entry.initial, "02031000")
         self.assertIsNone(s.memo_form)
+
+    def test_add_memo_actor_does_not_replace_active_draft(self):
+        s = self.scene
+        s.edit_memo()
+        s.entry.action("体检")
+        previous = s.entry
+        s.click_actor(types.SimpleNamespace(name="按钮-添加备忘"))
+        self.assertIs(s.entry, previous)
+        self.assertEqual(s.memo_editor["name"], "体检")
 
     def test_deletion_persists_and_clears_pending_priority(self):
         with tempfile.TemporaryDirectory() as d:
