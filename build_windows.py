@@ -11,9 +11,11 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from panda import TITLE, VERSION
+
 
 ROOT = Path(__file__).resolve().parent
-TITLE = "AI小助手-V2.1"
+ARCHIVE_NAME = f"AI-XiaoZhuShou-V{VERSION}"
 MODEL = "stories15M.bin"
 TOKENIZER = "tok5000.bin"
 REVISION = "83a85822917ff5c10d9178e4ce3ea189c70c37c3"
@@ -114,15 +116,18 @@ def main():
     (app / "AIHelper.exe").rename(app / f"{TITLE}.exe")
     shutil.copyfile(ROOT / "README.txt", app / "使用说明.txt")
     bundle_model(app, model, tokenizer)
-    zip_files(output / f"{TITLE}-Windows-x64.zip", app, (file for file in app.rglob("*") if file.is_file()))
+    zip_files(output / f"{ARCHIVE_NAME}-Windows-x64.zip", app, (file for file in app.rglob("*") if file.is_file()))
     source = [ROOT / name for name in (
-        "__main__.py", "README.txt", "requirements.txt", "build_windows.py",
+        "__main__.py", "README.md", "README.txt", "requirements.txt", "build_windows.py",
         "prepare_model.py", "LICENSE", "THIRD_PARTY_NOTICES.md",
     )]
     source.extend((ROOT / "panda").glob("*.py"))
+    source.extend((ROOT / "tests").glob("*.py"))
+    source.extend((ROOT / "docs").glob("*.png"))
+    source.extend(file for file in (ROOT / "licenses").iterdir() if file.is_file())
     source.extend(file for file in (ROOT / "panda" / "assets").iterdir() if file.is_file())
     source.extend(file for file in (ROOT / "vendor").iterdir() if file.is_file())
-    zip_files(output / f"{TITLE}-源码.zip", ROOT, source)
+    zip_files(output / f"{ARCHIVE_NAME}-Source.zip", ROOT, source)
 
 
 if __name__ == "__main__":

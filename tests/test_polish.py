@@ -5,7 +5,7 @@ import tempfile
 import types
 import unittest
 
-from panda.features import Store, next_occurrence
+from panda.features import Store, reminder_time
 
 
 def lightweight_class(file, name, methods, globals_):
@@ -26,7 +26,7 @@ class StoriesAndReminders(unittest.TestCase):
             "submit_memo_date", "back_memo", "back", "save_memo", "complete_story",
             "manage_story", "story_materials", "move_story_material",
             "confirm_story_material", "remove_story_material", "click_actor",
-        }, {"next_occurrence": next_occurrence})
+        }, {"reminder_time": reminder_time})
         self.scene = self.cls()
         self.scene.scene = "memo"
         self.scene.panda = None
@@ -89,12 +89,12 @@ class StoriesAndReminders(unittest.TestCase):
 
     def test_story_render_keeps_generation_source(self):
         s = self.scene
-        s.story = types.SimpleNamespace(paragraphs=lambda detail: ("模板" if detail is None else detail,))
+        s.story = types.SimpleNamespace(template=lambda: ("模板",))
         s.complete_story(None, "已手动使用模板")
         self.assertEqual(s.story_paragraphs, ("模板",))
         self.assertEqual(s.story_status, "已手动使用模板")
-        s.complete_story("模型续写", "本地模型生成")
-        self.assertEqual(s.story_paragraphs, ("模型续写",))
+        s.complete_story(("开头", "经过", "结尾"), "本地模型生成")
+        self.assertEqual(s.story_paragraphs, ("开头", "经过", "结尾"))
         self.assertEqual(s.story_status, "本地模型生成")
 
 

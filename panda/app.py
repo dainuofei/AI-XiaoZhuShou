@@ -1,17 +1,17 @@
-"""Open the V2.1 stage in a resizable Windows desktop window."""
+"""Open the original stage in a resizable Windows desktop window."""
 
 import ctypes
 import sqlite3
 
 import pygame as pg
 
+from . import TITLE
 from .display import Display, Sounds
 from .features import Store
 from .runtime import ASSETS
 from .scenes import Scenes
 
 
-TITLE = "AI小助手-V2.1"
 WINDOW_SIZE = (864, 648)
 STEP = 1 / 30
 

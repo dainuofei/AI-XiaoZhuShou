@@ -1,12 +1,13 @@
 """Page state and the original stage actors."""
 
 import re
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace
 from datetime import datetime
 
-from .features import WORD, Problem, Spelling, next_occurrence, normalize
+from .features import WORD, Problem, Spelling, normalize, reminder_time, spelling_hint
 from .runtime import Runtime
-from .story import Story, StoryJob
+from .story import Story, StoryJob, sentences
 
 
 MENU = {
@@ -46,12 +47,15 @@ class Scenes(Runtime):
         self.entry = None
         self.panda = self.actors["熊猫男"]
         self.speller = None
+        self.known_word = None
         self.words = self.store.words()
         self.grade = int(store.get("grade", "6"))
         self.look = store.get("look", "女")
         self.message = ""
         self.pending_word = None
+        self.candidates = []
         self.problem = None
+        self.reviews = deque()
         self.correct = self.wrong = 0
         self.math_answered = False
         self.memos = []
@@ -67,6 +71,10 @@ class Scenes(Runtime):
         self.story_paragraphs = ()
         self.story_place = None
         self.story_challenge = None
+        self.told = set()
+        self.last_challenge = None
+        self.last_hero = self.last_place = None
+        self.endings = deque(maxlen=6)
         self.story_status = ""
         self.story_manager = None
         self.story_manager_index = 0
@@ -118,14 +126,18 @@ class Scenes(Runtime):
         self.panda.direction = 85
         self.costume(self.panda, "熊猫男" if self.look == "男" else "熊猫女张嘴")
         if scene == "spelling":
+            self.move(self.actors["猜单词-初始状态"], -22, -45)
             self.spelling_ready()
         elif scene == "math":
             self.correct = self.wrong = 0
+            self.problem = None
+            self.reviews.clear()
             self.next_problem()
         elif scene == "memo":
             self.refresh_memos()
             self.update_clock()
         elif scene == "story":
+            self.move(self.actors["炼丹炉"], -132, 3)
             self.start_story()
 
     def back(self, draft=None):
@@ -164,8 +176,13 @@ class Scenes(Runtime):
                 if self.scene == "memo":
                     self.refresh_memos()
         if self.job and self.job.done.is_set():
-            self.complete_story(self.job.result, "本地模型生成" if self.job.result else
-                                "本地模型未生成可用内容，已使用模板")
+            pages = self.job.result
+            if pages:
+                self.endings.extend(sentences(pages[-1])[-2:])
+                status = "本地模型分段创作"
+            else:
+                status = "生成未完成，已用模板"
+            self.complete_story(pages, status)
             self.job = None
         self.retired_jobs[:] = [job for job in self.retired_jobs if not job.done.is_set()]
 
@@ -219,7 +236,9 @@ class Scenes(Runtime):
     def spelling_ready(self):
         actor = self.actors["猜单词-初始状态"]
         self.costume(actor, "猜单词-初始状态")
+        self.known_word = None
         self.pending_word = None
+        self.candidates = []
         self.ask_now(actor, "输入一个英文单词", self.check_word, limit=32)
 
     def check_word(self, value):
@@ -233,33 +252,63 @@ class Scenes(Runtime):
         candidates = self.speller.check(word)
         if candidates is None:
             self.spelling_ready()
+            self.known_word = word
             self.costume(self.actors["猜单词-初始状态"], "猜单词-找到单词了")
             self.message = f"{word} 拼写正确。"
         else:
             self.pending_word = word
-            self.message = f"可能是 {'、'.join(candidates)}。" if candidates else f"词典里没找到 {word}。"
-            self.costume(self.actors["猜单词-初始状态"], "猜单词-没猜出来")
+            self.candidates = candidates
+            if word in self.speller.personal:
+                self.message = f"记过 {word}，词典里没找到哦。"
+            else:
+                self.message = f"没查到 {word}。"
+            if candidates:
+                self.message += "\n想记住哪个词？"
+            self.costume(self.actors["猜单词-初始状态"],
+                         "猜单词-是新单词" if candidates else "猜单词-没猜出来")
 
-    def finish_word(self, save):
-        if save and self.pending_word:
-            word = self.pending_word
+    def remember_word(self, word):
+        if word not in self.speller.personal:
             self.store.add_word(word)
             self.words[:] = self.store.words()
             self.speller.add(word)
-            self.message = f"已记住 {word}。"
-        else:
-            self.message = ""
+        self.message = f"已记住 {word}。"
+
+    def finish_word(self, word=None):
+        original = self.pending_word
         self.spelling_ready()
+        self.message = ""
+        if not word or not original:
+            return
+        self.remember_word(word)
+        if word == original:
+            self.message = f"已收下 {word}，拼写还要查一查哦。"
+        else:
+            self.costume(self.actors["猜单词-初始状态"], "猜单词-找到单词了")
+            self.message = f"{original} → {word}\n{spelling_hint(original, word)}"
 
     def next_problem(self):
         self.math_answered = False
-        self.problem = Problem.choose(self.grade, self.rng)
+        review = bool(self.reviews) and self.reviews[0][0] <= self.correct + self.wrong
+        if review:
+            _, self.problem = self.reviews.popleft()
+        else:
+            # Leave two other questions between a mistake and its next try.
+            skip = {problem for _, problem in self.reviews}
+            skip.add(self.problem)
+            problem = Problem.choose(self.grade, self.rng)
+            while problem in skip:
+                problem = Problem.choose(self.grade, self.rng)
+            self.problem = problem
         self.message = ""
         self.actors["答对啦"].visible = False
-        self.costume(self.actors["加"], ("加", "减", "乘")[self.problem.operator - 1])
+        self.costume(self.actors["加"], ("加", "减", "乘", "除")[self.problem.operator - 1])
+        # Level the tilted bar of the original division costume so it reads as ÷.
+        self.actors["加"].direction = 145 if self.problem.operator == 4 else 90
         self.say(self.actors["数字左侧"], self.problem.left)
         self.say(self.actors["数字右侧"], self.problem.right)
-        self.ask_now(self.actors["等于"], "结果？", self.answer_problem, limit=12)
+        self.ask_now(self.actors["等于"], "再试一次？" if review else "结果？",
+                     self.answer_problem, limit=12)
 
     def answer_problem(self, value):
         if not re.fullmatch(r"[+-]?[0-9]{1,9}", value):
@@ -275,6 +324,7 @@ class Scenes(Runtime):
             self.message = "答对啦！"
         else:
             self.wrong += 1
+            self.reviews.append((self.correct + self.wrong + 2, self.problem))
             self.costume(actor, "答错啦")
             self.play(actor, "出错")
             self.message = f"正确答案是 {self.problem.answer}。\n{self.problem.explanation()}"
@@ -311,20 +361,20 @@ class Scenes(Runtime):
         self.memo_editor["name"] = value
         self.ask_memo_date()
 
-    def ask_memo_date(self, prompt="输入月日时分（如 12051730）"):
+    def ask_memo_date(self, prompt="什么时候？比如明天下午五点半，或 12051730"):
         self.memo_editor["step"] = "date"
-        self.ask_now(self.panda, prompt, self.submit_memo_date, self.memo_editor["code"], limit=8)
+        self.ask_now(self.panda, prompt, self.submit_memo_date, self.memo_editor["code"], limit=32)
 
     def submit_memo_date(self, code):
         self.memo_editor["code"] = code
         try:
-            next_occurrence(code, self.clock())
+            due = reminder_time(code, self.clock())
         except ValueError as exc:
             self.ask_memo_date(str(exc))
             return
         self.memo_editor["step"] = "frequency"
-        self.memo_form = (self.memo_editor["name"], code, self.memo_editor["memo"])
-        self.message = "这条备忘要提醒几次？"
+        self.memo_form = (self.memo_editor["name"], due, self.memo_editor["memo"])
+        self.message = f"{due:%Y/%m/%d  %H:%M}\n要提醒几次？"
 
     def back_memo(self, draft=None):
         step = self.memo_editor["step"]
@@ -341,8 +391,14 @@ class Scenes(Runtime):
 
     def save_memo(self, yearly):
         if self.memo_form:
-            name, code, memo = self.memo_form
-            due = self.store.save_memo(name, code, yearly, self.clock(), memo)
+            name, due, memo = self.memo_form
+            now = self.clock()
+            if due <= now:
+                self.memo_form = None
+                self.message = ""
+                self.ask_memo_date("这个时间已经过啦，再选一个吧。")
+                return
+            due = self.store.save_memo(name, due.strftime("%m%d%H%M"), yearly, now, memo)
             self.memo_form = self.memo_editor = None
             self.refresh_memos()
             self.message = f"已保存，下次提醒 {due:%Y-%m-%d %H:%M}。"
@@ -402,12 +458,31 @@ class Scenes(Runtime):
         original = self.stage.lists
         options = [tuple(item.split("-", 1)) for item in original["故事制造机-问题列表"]]
         options.extend(self.store.challenges())
-        obstacle, solution = self.story_challenge or self.rng.choice(options)
-        place = self.story_place or self.rng.choice(original["故事制造机-地点列表"] + self.store.places())
-        era = self.rng.choice(self.actors["炼丹炉"].lists["故事制造机-时间列表"]).strip("\x08")
-        hero = self.rng.choice(self.actors["炼丹炉"].lists["故事制造机-主人公列表"])
-        self.story = Story(era, place, hero, obstacle, solution)
+        # Deal each problem once before shuffling again. New user choices win.
+        remaining = [pair for pair in options if pair not in self.told]
+        if not remaining:
+            self.told.clear()
+            remaining = [pair for pair in options if pair != self.last_challenge] or options
+        challenge = self.story_challenge or self.rng.choice(remaining)
+        self.told.add(challenge)
+        self.last_challenge = challenge
+        places = original["故事制造机-地点列表"] + self.store.places()
+        place = self.story_place or self.rng.choice([p for p in places if p != self.last_place] or places)
+        materials = self.actors["炼丹炉"].lists
+        era = self.rng.choice(materials["故事制造机-时间列表"]).strip("\x08")
+        heroes = materials["故事制造机-主人公列表"]
+        hero = self.rng.choice([h for h in heroes if h != self.last_hero] or heroes)
+        self.last_place, self.last_hero = place, hero
+        self.story = Story(era, place, hero, *challenge)
         self.story_place = self.story_challenge = None
+        self.rewrite_story()
+
+    def rewrite_story(self):
+        if self.story is None:
+            return
+        self.stop_story()
+        self.message = self.story_status = ""
+        self.story = replace(self.story, recent_endings=tuple(self.endings))
         self.story_page = 0
         self.story_paragraphs = ()
         self.job = self.story_job(self.story)
@@ -455,9 +530,9 @@ class Scenes(Runtime):
         self.story_delete = None
         self.move_story_material(0)
 
-    def complete_story(self, detail, status):
+    def complete_story(self, pages, status):
         self.story_status = status
-        self.story_paragraphs = self.story.paragraphs(detail)
+        self.story_paragraphs = pages or self.story.template()
 
     def cancel_story(self):
         if self.job:

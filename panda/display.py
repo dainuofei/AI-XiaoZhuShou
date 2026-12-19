@@ -12,10 +12,18 @@ from .runtime import ASSETS
 
 
 WIDTH, HEIGHT = 480, 360
-INK = "#575e75"
-EDGE = "#c4c9d4"
+INK = "#513f37"
+EDGE = "#ac8c64"
 ORANGE = "#fc662c"
-GREEN = "#4cbf56"
+PAPER = "#fffdf1"
+# Highlight, body, lower edge and lettering, picked to match the four sprites.
+COLORS = {
+    "spelling": ("#ffaf66", "#ff803d", "#da4a1d", "#682405"),
+    "memo": ("#ffe693", "#ffc546", "#d5911f", "#614011"),
+    "math": ("#89e2ff", "#58c6ff", "#2386ce", "#103d64"),
+    "story": ("#bbeb71", "#96d849", "#599e1f", "#234e12"),
+}
+CREAM = ("#ffffff", "#fff6d8", "#ebce96", INK)
 
 
 class Sounds:
@@ -75,6 +83,8 @@ class Display:
         self.small = pg.font.Font(family, 11)
         self.bold = pg.font.Font(family, 12)
         self.bold.set_bold(True)
+        self.number = pg.font.Font(family, 18)
+        self.number.set_bold(True)
         self.composited = {}
         self.list_scroll = {}
         self.list_areas = {}
@@ -92,6 +102,10 @@ class Display:
         self.target = pg.Rect(0, 0, WIDTH, HEIGHT)
         self.input_area = pg.Rect(7, 323, 466, 32)
         self.send_area = pg.Rect(439, 326, 30, 26)
+
+    @property
+    def palette(self):
+        return COLORS.get(self.runtime.scene, COLORS["story"])
 
     @lru_cache(maxsize=68)
     def image(self, index, extension):
@@ -147,21 +161,27 @@ class Display:
             units = (word,) if self.font.size(word)[0] <= max_width else word
             for unit in units:
                 if line and self.font.size(line + unit)[0] > max_width:
-                    lines.append(line.rstrip())
-                    line = ""
+                    # Keep Chinese closing punctuation with the preceding character.
+                    split = len(line)
+                    if self.runtime.scene != "intro" and len(line) > 1:
+                        if unit in "。！？；，、：”’）…」" or line[-1] in "“‘（「":
+                            split -= 1
+                    lines.append(line[:split].rstrip())
+                    line = line[split:]
                 line += unit if line else unit.lstrip()
         lines.append(line.rstrip())
         return lines
 
-    def bubble(self, lines, pose, thinking):
+    def bubble(self, lines, pose, thinking, face=None):
         picture, rect = pose
         opaque = picture.get_bounding_rect()
         if not opaque.height:
             return
         cap = picture.subsurface((0, opaque.top, picture.get_width(), min(8, opaque.height))).get_bounding_rect()
         left, right = rect.x + cap.left, rect.x + cap.right
-        padding, line_height = 10, 16
-        content_width = max(self.font.size(line)[0] for line in lines)
+        face = face or self.font
+        padding, line_height = 10, 22 if face is self.number else 16
+        content_width = max(face.size(line)[0] for line in lines)
         w = max(50, content_width) + 2 * padding
         h = len(lines) * line_height + 2 * padding
         on_right = right + w + 4 <= WIDTH or left < w + 4
@@ -188,15 +208,16 @@ class Display:
         pg.draw.rect(bubble, "#ffffff", (2, 2, w, h), border_radius=16)
         self.stage.blit(bubble, (x, y))
         for index, line in enumerate(lines):
-            self.text(self.stage, line, x + 2 + padding, y + padding + index * line_height)
+            self.text(self.stage, line, x + 2 + padding, y + padding + index * line_height,
+                      face=face, color="#575e75" if self.runtime.scene == "intro" else INK)
 
     def list_monitor(self, name, watcher):
         rect = pg.Rect(watcher["x"], watcher["y"], watcher["width"], watcher["height"])
         items = self.runtime.list_items(self.runtime.stage, name)
         self.list_areas[name] = rect
         # Scratch shows the original list size and each item in an orange row.
-        pg.draw.rect(self.stage, "#e9eef6", rect, border_radius=5)
-        pg.draw.rect(self.stage, EDGE, rect, 1, border_radius=5)
+        pg.draw.rect(self.stage, "#ffebc6", rect, border_radius=7)
+        pg.draw.rect(self.stage, EDGE, rect, 1, border_radius=7)
         self.text(self.stage, name, rect.centerx, rect.y + 3, face=self.bold, center=True)
         view = pg.Rect(rect.x + 3, rect.y + 22, rect.width - 6, rect.height - 43)
         visible_rows = max(1, view.height // 23)
@@ -215,9 +236,23 @@ class Display:
         self.stage.set_clip(None)
         self.text(self.stage, f"长度 {len(items)}", rect.centerx, rect.bottom - 16, face=self.small, center=True)
 
-    def box(self, rect, color="#ffffff"):
+    def box(self, rect, color=PAPER):
         pg.draw.rect(self.stage, color, rect, border_radius=8)
         pg.draw.rect(self.stage, EDGE, rect, 1, border_radius=8)
+
+    def candy(self, rect, palette, raised=False):
+        """A small glossy rim like the painted buttons on the original stage."""
+        top, body, base, ink = palette
+        radius = min(11, rect.height // 2)
+        if raised:
+            rect = rect.move(0, -1)
+        pg.draw.rect(self.stage, "#8b754d", rect.move(0, 2), border_radius=radius)
+        pg.draw.rect(self.stage, base, rect, border_radius=radius)
+        pg.draw.rect(self.stage, body, rect.inflate(-2, -4).move(0, -1), border_radius=radius - 1)
+        sheen = pg.Rect(rect.x + 4, rect.y + 2, rect.width - 8, 8)
+        pg.draw.rect(self.stage, top, sheen, border_radius=5)
+        pg.draw.line(self.stage, "#fffef2", (rect.x + 8, rect.y + 3), (rect.x + 13, rect.y + 3))
+        pg.draw.rect(self.stage, INK, rect, 1, border_radius=radius)
 
     def version_digit(self):
         # The original backdrop paints the version into the artwork.
@@ -228,17 +263,18 @@ class Display:
             pg.draw.line(self.stage, color, (226, y), (233, y))
             color = self.stage.get_at((250, y))
             pg.draw.line(self.stage, color, (239, y), (248, y))
-        pg.draw.lines(self.stage, ink, False,
-                      [(227, 36), (229, 34), (231, 34), (232, 37), (227, 44), (232, 44)], 2)
-        pg.draw.lines(self.stage, ink, False,
-                      [(241, 37), (244, 34), (244, 44)], 2)
-        pg.draw.line(self.stage, ink, (241, 44), (247, 44), 2)
+        # Match the hand-drawn title with a pair of little twos for V2.2.
+        for x in (227, 241):
+            pg.draw.lines(self.stage, ink, False,
+                          [(x, 36), (x + 2, 34), (x + 4, 34), (x + 5, 37), (x, 44), (x + 5, 44)], 2)
 
     def button(self, label, x, y, width, action, accent=False):
         rect = pg.Rect(x, y, width, 25)
-        self.box(rect, GREEN if accent else "#ffffff")
-        self.text(self.stage, label, rect.centerx, y + 4, "#ffffff" if accent else INK,
-                  self.bold, center=True)
+        palette = self.palette if accent else CREAM
+        hover = pg.mouse.get_focused() and rect.collidepoint(self.point(pg.mouse.get_pos()))
+        self.candy(rect, palette, hover)
+        self.text(self.stage, self.ellipsis(label, width - 6, self.bold), rect.centerx, y + 4 - int(hover),
+                  palette[3], self.bold, center=True)
         self.controls.append((rect, action))
         key = (label, x, y)
         self.focusables.append((key, action))
@@ -263,11 +299,11 @@ class Display:
     def draw_memos(self):
         rt = self.runtime
         outer = pg.Rect(5, 87, 155, 197)
-        self.box(outer, "#e9eef6")
+        self.box(outer, "#ffedaf")
         self.text(self.stage, "备忘列表", outer.centerx, 90, face=self.bold, center=True)
         max_first = max(0, len(rt.memos) - 5)
         self.memo_scroll = min(max_first, max(0, self.memo_scroll))
-        if not rt.memos:
+        if not rt.memos and not rt.memo_editor:
             self.text(self.stage, "点「添加备忘」记一件事", outer.centerx, 116,
                       face=self.small, center=True)
         for index, memo in enumerate(rt.memos[self.memo_scroll:self.memo_scroll + 5]):
@@ -290,41 +326,60 @@ class Display:
             if self.memo_scroll < max_first:
                 self.button("↓", 131, 254, 25, lambda: self.scroll_memos(1))
         if rt.message:
-            end = self.panel(rt.message, 304, 110, 168)
+            end = self.panel(rt.message, 318, 110, 156)
             if rt.memo_form:
-                self.button("仅一次", 305, end + 7, 74, lambda: rt.save_memo(False), True)
-                self.button("每年", 385, end + 7, 74, lambda: rt.save_memo(True))
+                self.button("仅一次", 318, end + 7, 77, lambda: rt.save_memo(False), True)
+                self.button("每年", 401, end + 7, 73, lambda: rt.save_memo(True))
             elif rt.confirm_delete:
-                self.button("删除", 305, end + 7, 74, lambda: rt.finish_delete(True))
-                self.button("取消", 385, end + 7, 74, lambda: rt.finish_delete(False), True)
+                self.button("删除", 318, end + 7, 77, lambda: rt.finish_delete(True))
+                self.button("取消", 401, end + 7, 73, rt.back, True)
 
     def draw_story(self):
         rt = self.runtime
         if rt.story_manager:
             self.draw_story_manager()
             return
-        if not rt.entry:
-            self.button("管理地点", 8, 290, 78, lambda: rt.manage_story("place"))
-            self.button("管理困难", 90, 290, 78, lambda: rt.manage_story("challenge"))
-            if rt.job or rt.story_paragraphs:
-                self.button("清空故事", 174, 290, 78, rt.clear_story)
+        if rt.entry:
+            return
+        self.button("管理地点", 13, 277, 78, lambda: rt.manage_story("place"))
+        self.button("管理困难", 196, 277, 78, lambda: rt.manage_story("challenge"))
+        if rt.job or rt.story_paragraphs:
+            self.button("清空故事", 375, 277, 78, rt.clear_story)
         if rt.job:
-            end = self.panel("咕噜咕噜造故事啦…", 248, 89, 218)
-            self.button("用模板", 249, end + 5, 67, rt.use_template)
-            self.button("取消", 323, end + 5, 57, rt.stop_story)
+            end = self.panel(f"咕噜咕噜造故事啦…\n{rt.job.phase}", 235, 110, 219)
+            self.button("用模板", 235, end + 7, 67, rt.use_template)
+            self.button("取消", 311, end + 7, 57, rt.stop_story)
         elif rt.story_paragraphs:
-            end = self.panel(rt.story_paragraphs[rt.story_page], 248, 89, 218)
-            if rt.story_page:
-                self.button("上一段", 249, end + 5, 65, lambda: rt.turn_story(-1))
-            if rt.story_page < len(rt.story_paragraphs) - 1:
-                self.button("下一段", 400, end + 5, 65, lambda: rt.turn_story(1), True)
-            self.text(self.stage, f"{rt.story_page + 1}/{len(rt.story_paragraphs)}",
-                      357, end + 10, center=True)
-        elif not rt.entry:
-            self.panel("点「再讲一个」造新故事。", 248, 89, 218)
-        status = rt.message or rt.story_status
-        if status:
-            self.panel(status, 215, 43, 251)
+            self.story_sheet()
+        else:
+            self.panel("点「再讲一个」造新故事。", 235, 110, 219)
+        if rt.message and not rt.story_paragraphs:
+            self.panel(rt.message, 210, 58, 260)
+
+    def story_sheet(self):
+        rt = self.runtime
+        paper = pg.Rect(202, 64, 268, 200)
+        self.box(paper.move(-3, 3), "#e2cb94")
+        self.box(paper)
+        # A bookmark and a ruled page next to the original furnace.
+        pg.draw.polygon(self.stage, "#73aa38", [(217, 64), (231, 64), (231, 88),
+                                                 (224, 83), (217, 88)])
+        label = rt.message or rt.story_status
+        self.text(self.stage, self.ellipsis(label, 175, self.small), 239, 71, "#516729", self.small)
+        self.text(self.stage, f"{rt.story_page + 1} / {len(rt.story_paragraphs)}",
+                  439, 70, face=self.bold, center=True)
+        lines = self.lines(rt.story_paragraphs[rt.story_page], paper.width - 26)
+        spacing = min(21, max(1, 136 // len(lines)))
+        for y in range(110, 229, spacing):
+            pg.draw.line(self.stage, "#efe2bd", (215, y), (456, y))
+        for i, line in enumerate(lines):
+            self.text(self.stage, line, 215, 92 + i * spacing)
+        if rt.story_page:
+            self.button("上一页", 215, 230, 70, lambda: rt.turn_story(-1))
+        if rt.story_page < len(rt.story_paragraphs) - 1:
+            self.button("下一页", 386, 230, 70, lambda: rt.turn_story(1), True)
+        else:
+            self.button("换个讲法", 377, 230, 79, rt.rewrite_story, True)
 
     def draw_story_manager(self):
         rt = self.runtime
@@ -353,14 +408,21 @@ class Display:
         elif rt.scene != "home":
             self.button("返回", 420, 8, 52,
                         lambda: rt.back(self.input_text if self.question else None))
-        if rt.scene == "spelling" and rt.message:
-            end = self.panel(rt.message, 219, 81, 249)
-            if rt.pending_word:
-                self.button("记到单词库", 220, end + 6, 82, lambda: rt.finish_word(True), True)
-                self.button("再试一个", 310, end + 6, 75, lambda: rt.finish_word(False))
+        if rt.scene == "spelling" and rt.pending_word:
+            end = self.panel(rt.message, 305, 80, 165)
+            for index, word in enumerate(rt.candidates):
+                self.button(word, 305, end + 6, 165,
+                            lambda choice=word: rt.finish_word(choice), index == 0)
+                end += 31
+            if rt.pending_word not in rt.words:
+                self.button("保留原词", 305, end + 6, 79, lambda: rt.finish_word(rt.pending_word))
+            self.button("再试一个", 391, end + 6, 79, rt.finish_word)
+        elif rt.scene == "spelling" and rt.known_word and rt.known_word not in rt.words:
+            self.button("记到单词库", 17, 293, 110, lambda word=rt.known_word: rt.remember_word(word), True)
         elif rt.scene == "math":
-            self.box(pg.Rect(71, 60, 122, 25))
-            self.text(self.stage, f"答对 {rt.correct}  ·  答错 {rt.wrong}", 132, 64, face=self.bold, center=True)
+            self.box(pg.Rect(71, 60, 137, 25), "#e6f7ff")
+            self.text(self.stage, f"答对 {rt.correct}", 105, 64, "#28712e", self.bold, True)
+            self.text(self.stage, f"答错 {rt.wrong}", 174, 64, "#9d451b", self.bold, True)
             if rt.math_answered:
                 end = self.panel(rt.message, 150, 241, 316)
                 self.button("下一题", 389, end + 5, 77, rt.next_problem, True)
@@ -398,6 +460,10 @@ class Display:
             self.version_digit()
         for actor in rt.sprites:
             if actor.visible and actor.scale > 0:
+                if actor.name == "按钮-添加备忘" and rt.memo_editor:
+                    continue
+                if actor.name.startswith("按钮-") and rt.scene == "story" and (rt.entry or rt.story_manager):
+                    continue
                 pose = self.pose(actor)
                 self.stage.blit(*pose)
                 self.composited[actor] = pose
@@ -407,16 +473,18 @@ class Display:
         for actor, pose in self.composited.items():
             prompt = self.question
             if prompt and prompt.actor is actor:
-                self.bubble(self.lines(prompt.text), pose, False)
+                text = rt.message if rt.scene == "spelling" and rt.message else prompt.text
+                self.bubble(self.lines(text), pose, False)
             elif actor.bubble:
                 text, thinking = actor.bubble
-                self.bubble(self.lines(text), pose, thinking)
+                face = self.number if actor.name in ("数字左侧", "数字右侧") else None
+                self.bubble(self.lines(text), pose, thinking, face)
 
         self.page_controls()
         if self.question:
             self.draw_input()
             if rt.scene == 'story':
-                self.button('清空输入', 8, 290, 75, self.clear_input)
+                self.button('清空输入', 8, 287, 75, self.clear_input)
         return self.stage
 
     def draw_input(self):
@@ -426,10 +494,10 @@ class Display:
             pg.draw.rect(self.stage, "#ffffff", prompt, border_radius=6)
             self.text(self.stage, self.question.text, prompt.x + 9, prompt.y + 4)
         pg.draw.rect(self.stage, "#ffffff", area, border_radius=7)
-        pg.draw.rect(self.stage, "#4c97ff", area, 2, border_radius=7)
-        pg.draw.rect(self.stage, "#4c97ff", self.send_area, border_radius=7)
+        pg.draw.rect(self.stage, self.palette[2], area, 2, border_radius=7)
+        self.candy(self.send_area, self.palette)
         x, y = self.send_area.center
-        pg.draw.lines(self.stage, "#ffffff", False, [(x - 6, y), (x - 2, y + 4), (x + 6, y - 5)], 2)
+        pg.draw.lines(self.stage, self.palette[3], False, [(x - 6, y), (x - 2, y + 4), (x + 6, y - 5)], 2)
         view = self.input_view()
         before = self.input_text[:self.cursor]
         remaining = self.input_text[self.cursor:]
